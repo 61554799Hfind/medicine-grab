@@ -1,0 +1,107 @@
+name: 表格自检（手动）
+
+# 只跑手动：Actions 页面点「Run workflow」。
+# 用途：不抓数据、不写数据，只把几张表的**当前结构**打出来 —— 页名顺序、隐藏页、图表数、行数、表头。
+# 方便随时核对「表里到底有什么」，也让每次改完推送脚本能留下证据。
+
+on:
+  workflow_dispatch:
+    inputs:
+      which:
+        description: '检查哪几张（all / zyctd / ymt）'
+        required: false
+        default: 'all'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUNBUFFERED: '1'
+      WHICH: ${{ github.event.inputs.which }}
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -q gspread google-auth
+
+      - name: 还原 Google 服务账号密钥
+        env:
+          GSHEET_SA_B64: ${{ secrets.GSHEET_SA_B64 }}
+        run: |
+          RAW="$GSHEET_SA_B64"
+          STRIP=$(printf '%s' "$RAW" | tr -d '[:space:]')
+          if [ "${STRIP:0:1}" = "{" ]; then
+            printf '%s' "$RAW" > service_account.json
+          else
+            printf '%s' "$STRIP" | base64 -d > service_account.json
+          fi
+          python -c "import json;d=json.load(open('service_account.json',encoding='utf-8'));print('SA:',d['client_email'])"
+
+      - name: 打印结构
+        env:
+          SHEET_ID_ZYCTD: ${{ secrets.SHEET_ID_ZYCTD }}
+          SHEET_ID_YMT: ${{ secrets.SHEET_ID_YMT }}
+          SHEET_ID_SUPPLIER: ${{ secrets.SHEET_ID_SUPPLIER }}
+        run: |
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import os
+          import gspread
+
+          gc = gspread.service_account(filename="service_account.json")
+          which = (os.environ.get("WHICH") or "all").strip().lower()
+          targets = []
+          if which in ("all", "zyctd"):
+              targets.append(("天地网价格表", os.environ["SHEET_ID_ZYCTD"]))
+          if which in ("all", "ymt"):
+              targets.append(("一亩田表", os.environ["SHEET_ID_YMT"]))
+          if which == "supplier":
+              targets.append(("供应商表", os.environ["SHEET_ID_SUPPLIER"]))
+
+          for label, sid in targets:
+              sh = gc.open_by_key(sid)
+              meta = sh.fetch_sheet_metadata(
+                  {"fields": "sheets(properties(sheetId,title,index,hidden,gridProperties),"
+                             "charts(chartId))"})
+              sheets = []
+              for s in meta.get("sheets", []):
+                  p = s["properties"]
+                  sheets.append((p.get("index") or 0, p["sheetId"], p["title"],
+                                 bool(p.get("hidden")), len(s.get("charts") or []),
+                                 (p.get("gridProperties") or {}).get("rowCount")))
+              sheets.sort()
+              print()
+              print(f"### {label}（{sh.title}）共 {len(sheets)} 页")
+              print()
+              print("| 序 | 工作表 | 隐藏 | 图表 | 行容量 |")
+              print("|---|---|---|---|---|")
+              for i, (_, _, t, hid, nc, rc) in enumerate(sheets, 1):
+                  print(f"| {i} | {t} | {'是' if hid else ''} | {nc} | {rc} |")
+              # 主明细页的行数/表头
+              for t in ("天地网价格", "一亩田价格", "一亩田求购", "天地网", "一亩田求购汇总"):
+                  try:
+                      ws = sh.worksheet(t)
+                  except Exception:
+                      continue
+                  vals = ws.get_all_values()
+                  if not vals:
+                      continue
+                  print()
+                  print(f"**{t}**：{len(vals) - 1} 行 × {len(vals[0])} 列")
+                  print()
+                  print("表头：" + " ｜ ".join(vals[0]))
+                  print()
+                  print("首行：" + " ｜ ".join(vals[1] if len(vals) > 1 else []))
+          PY
