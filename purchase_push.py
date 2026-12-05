@@ -36,10 +36,13 @@ BATCH = 5000
 GAP = 0.8          # 每次写请求之间的间隔，防 429
 
 # (工作表名, CSV 文件)
+# 五站：药通网 / 康美中药城 / 中香网 / 天地网 / 一亩田
 TABS = [
     ("药通网", "purchase_ytw.csv"),
     ("康美中药城", "purchase_km.csv"),
     ("中香网", "purchase_zx.csv"),
+    ("天地网", "purchase_zyctd.csv"),
+    ("一亩田", "ymt_purchase.csv"),
 ]
 
 WIDTHS = {
@@ -50,7 +53,24 @@ WIDTHS = {
     "仓储所在地": 150, "质量要求": 220, "包装要求": 110, "资质要求": 110,
     "认证信息": 80, "会员类型": 90, "经营所在地": 200, "详情链接": 300,
     "更新日期": 95,
+    # 天地网 / 一亩田新增
+    "单位": 60, "票据要求": 80, "产地要求": 140, "店铺名称": 170, "身份": 100,
+    "企业名称": 190, "法人": 90, "统一社会信用代码": 190, "所在地区": 140,
+    "邮箱": 170, "浏览量": 80, "报价数": 80, "诚信分": 80, "发布时间": 95,
+    "采购量": 90, "收货地": 130, "详细地址": 200, "采购商": 100,
+    "采购频次": 100, "补充说明": 240, "商品ID": 90,
 }
+
+
+def shift_date(header, rows):
+    """首列是「更新时间」的 CSV（一亩田）→ 挪到末列并改名「更新日期」，
+    跟其他四站表头收尾一致（老板看表时日期都在最后一列）。"""
+    if not header or header[0] != "更新时间":
+        return header, rows
+    k = [i for i in range(1, len(header))]
+    h = [header[i] for i in k] + ["更新日期"]
+    r = [[row[i] if i < len(row) else "" for i in k] + [row[0] if row else ""] for row in rows]
+    return h, r
 
 
 def log(msg=""):
@@ -167,6 +187,7 @@ def main():
         if not header:
             log(f"⚠️ 缺 {fn}，跳过「{title}」")
             continue
+        header, rows = shift_date(header, rows)
         payload.append((title, header, rows))
         log(f"读 {fn}: {len(rows)} 行 × {len(header)} 列")
 

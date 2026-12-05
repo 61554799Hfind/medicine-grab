@@ -109,22 +109,39 @@ jobs:
             echo "::warning title=天地网抓取失败::供货数据保留仓库里上一份"
           }
 
-      - name: 提交天地网供货数据回仓库
+      # 一亩田（www.ymt.com/supplylist/zhongyaocai）：前面挂阿里云 WAF，ymt_common 过。
+      # 站点标称 500 页 × 100 条 = 5 万条是虚数，实测翻完去重只有 ~1391 条、
+      # 其中 1080 条带店铺信息、250 家店铺。列表自带店铺名，不用逐条进详情。
+      # 品名靠 product_id 映射（缓存 ymt_product_map.json），店铺公司名靠 /shop 缓存（ymt_shop_map.json）。
+      - name: 检查 node（一亩田求值 __NUXT__ 要用）
+        run: |
+          node -v || { echo "::error::runner 上没有 node，一亩田 __NUXT__ 求值会失败"; exit 1; }
+
+      - name: 抓取一亩田供货信息
+        env:
+          TZ: Asia/Shanghai
+        run: |
+          python ymt_supply.py || {
+            echo "::warning title=一亩田抓取失败::供货数据保留仓库里上一份"
+          }
+
+      - name: 提交天地网 + 一亩田供货数据回仓库
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add supplier_zyctd.csv || true
+          git add supplier_zyctd.csv supplier_ymt.csv \
+                  supplier_ymt_raw.json.gz ymt_product_map.json ymt_shop_map.json || true
           if git diff --staged --quiet; then
-            echo "天地网供货数据无变化，无需提交"
+            echo "天地网/一亩田供货数据无变化，无需提交"
           else
-            git commit -m "chore: 天地网供货 $(TZ=Asia/Shanghai date +%F)"
+            git commit -m "chore: 天地网+一亩田供货 $(TZ=Asia/Shanghai date +%F)"
             for i in 1 2 3 4 5; do
               git pull --rebase --autostash origin main && git push && break
               echo "第 $i 次推送失败，10 秒后重试"; sleep 10
             done
           fi
 
-      - name: 推送 Google 表格（四站全量覆盖）
+      - name: 推送 Google 表格（五站全量覆盖）
         env:
           TZ: Asia/Shanghai
           SHEET_ID_SUPPLIER: ${{ secrets.SHEET_ID_SUPPLIER }}
@@ -146,7 +163,8 @@ jobs:
           for tab, fn in (("药通网", "supplier_data.csv"),
                           ("康美", "supplier_km.csv"),
                           ("中香", "supplier_zx.csv"),
-                          ("天地网", "supplier_zyctd.csv")):
+                          ("天地网", "supplier_zyctd.csv"),
+                          ("一亩田", "supplier_ymt.csv")):
               if not os.path.exists(fn):
                   print(f"| {tab} | 跳过（文件缺失，表里保留上一份） | - | - |")
                   continue
@@ -157,7 +175,7 @@ jobs:
               d = rows[0].get("更新时间", "?") if rows else "-"
               print(f"| {tab} | {len(rows)} | {ncols} | {d} |")
           print()
-          print("四站表头各自独立：药通网 13 列、康美 8 列、中香 12 列、天地网 17 列（按各站页面真实字段）。")
+          print("五站表头各自独立：药通网 13 列、康美 8 列、中香 12 列、天地网 17 列、一亩田 18 列（按各站页面真实字段）。")
           print("康美那份由阿里云函数每早 07:40 抓取提交；日期不是今天说明函数没跑成功。")
           PY
 
@@ -172,4 +190,5 @@ jobs:
             supplier_km.csv
             supplier_zx.csv
             supplier_zyctd.csv
+            supplier_ymt.csv
             supplier_failed.txt

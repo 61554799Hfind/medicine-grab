@@ -1,34 +1,24 @@
-name: 每日一亩田求购与价格
+name: 每日一亩田产地货源价格（价格 + 走势）
 
-# 数据从哪来
-#   一亩田中药材求购：https://www.ymt.com/purchase-69（class 69）
-#     · 页面 head 写「为您找到12040条」，但**列表实际翻到第 76 页就到底**（pn77 空，
-#       pn≥80 一律回同一条占位记录 id=11138899）→ 全站真实只有 ~750 条，脚本把这些剔掉。
-#       老板若问「为什么只有七百多条」，就这句：站点自己限制了翻页深度。
-#     · 网页前面挂阿里云 WAF（acw_sc__v2），ymt_common.py 用纯 Python 复现算法过。
-#     · 页面把 SSR 数据压成 IIFE，用 node 求值 __NUXT__ 才拿得到（runner 自带 node）。
-#     · **网页没有电话**：点「立即联系」跳 App，详情页也没有号码 → 不做电话列，不编空格子。
-#   一亩田产地货源价格：没有公开价格接口，从每条求购详情页的「产地货源价格」块取
-#     （__NUXT__ → fetch[].trend：今日均价/单位/较昨日/近 7 天日价）。
-#     服务端只给近 7 天，「近 30/60 天」是前端点出来的 → 历史只能自己攒进 ymt_hist.json.gz，
-#     每天把 7 天并进去，日子久了曲线自然变长（和中香线一个套路）。
+# 分工（2026-12-05 老板指正后重排）
+#   · 一亩田**求购** → 归「每日求购抓取（五站）」那条 workflow，写进求购信息表。
+#   · 一亩田**价格 + 走势** → 本 workflow，写进一亩田表（Secret SHEET_ID_YMT）。
+#   所以在同一张表里不会出现两份求购；两个 workflow 也不会同时写同一张表抢配额。
 #
-# 写哪张表
-#   Secret SHEET_ID_YMT → 「一亩田求购」「一亩田求购汇总」「一亩田价格」
-#                        + 「一亩田走势1…N」+ 隐藏页「走势数据」。
+# 数据从哪来
+#   一亩田没有公开价格接口：价格在每条求购详情页的「产地货源价格」块里
+#     （__NUXT__ → fetch[].trend：今日均价/单位/较昨日/近 7 天日价）。
+#     服务端只给近 7 天，「近 30/60 天」是前端点出来的 → 历史只能自己攒进 ymt_hist.json.gz。
+#   样本来源是 ymt_purchase.csv（求购线每天 08:35 抓完会提交回仓库）；这里直接读仓库里那份，
+#   不再重复抓一遍求购（重复抓既慢又白占站点）。
 #
 # 什么时候跑
-#   北京 08:35（UTC 35 0 * * *），和「个人求购」同一个 Cloudflare 时点一起被 dispatch。
-#   本线一共才 30~50 次 Google 请求，跟求购线叠着也不到 60 次/分钟。
+#   北京 08:35（UTC 35 0 * * *），和「求购」同一个 Cloudflare 时点一起被 dispatch。
+#   本线约 30~50 次 Google 请求，和求购线叠着也在 60 次/分钟以内。
 #   schedule 只是兜底（本仓库 cron 长期迟到 5~8 小时，准点靠 Cloudflare）。
 
 on:
   workflow_dispatch:
-    inputs:
-      max_pages:
-        description: '只抓前 N 页求购（测试用，留空=全量）'
-        required: false
-        default: ''
   schedule:
     - cron: '35 0 * * *'
 
@@ -96,24 +86,14 @@ jobs:
           fi
           python -c "import json;d=json.load(open('service_account.json',encoding='utf-8'));assert d.get('type')=='service_account';print('密钥校验通过:',d.get('client_email'))"
 
-      - name: 抓取一亩田中药材求购
-        env:
-          TZ: Asia/Shanghai
-          PAGES: ${{ github.event.inputs.max_pages }}
-        run: |
-          if [ -n "$PAGES" ]; then
-            python ymt_purchase.py --max-pages "$PAGES"
-          else
-            python ymt_purchase.py
-          fi || {
-            echo "::error title=一亩田求购抓取失败::看上面日志。CSV 没被写成空的，表里沿用上一份数据"
-            exit 1
-          }
-
       - name: 抓取一亩田产地货源价格
         env:
           TZ: Asia/Shanghai
         run: |
+          if [ ! -f ymt_purchase.csv ]; then
+            echo "仓库里没有 ymt_purchase.csv（求购线还没跑过）→ 先就地抓一份"
+            python ymt_purchase.py
+          fi
           python ymt_price.py || {
             echo "::error title=一亩田价格抓取失败::看上面日志"
             exit 1
@@ -123,19 +103,19 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ymt_purchase.csv ymt_price.csv ymt_hist.json.gz
+          git add ymt_price.csv ymt_hist.json.gz ymt_purchase.csv
           if git diff --staged --quiet; then
             echo "数据无变化，无需提交"
           else
-            git commit -m "chore: 一亩田求购+价格 $(TZ=Asia/Shanghai date +%F)"
-            # 08:35 这一档两个 workflow 同时跑，直推会撞 non-fast-forward → 先 rebase 再推，最多 5 轮
+            git commit -m "chore: 一亩田价格 $(TZ=Asia/Shanghai date +%F)"
+            # 08:35 这一档求购线也在提交，直推会撞 non-fast-forward → 先 rebase 再推，最多 5 轮
             for i in 1 2 3 4 5; do
               git pull --rebase --autostash origin main && git push && break
               echo "第 $i 次推送失败，10 秒后重试"; sleep 10
             done
           fi
 
-      - name: 推送 Google 表格（求购 + 汇总 + 价格 + 走势页）
+      - name: 推送 Google 表格（价格 + 走势页）
         env:
           TZ: Asia/Shanghai
           SHEET_ID_YMT: ${{ secrets.SHEET_ID_YMT }}
@@ -163,11 +143,7 @@ jobs:
           print("|---|---|---|---|")
           for i, (_, t, hid, nc) in enumerate(sheets, 1):
               print(f"| {i} | {t} | {'是' if hid else ''} | {nc} |")
-          buy = sh.worksheet("一亩田求购").get_all_values()
           pr = sh.worksheet("一亩田价格").get_all_values()
-          print()
-          print(f"求购行数：{len(buy)-1}，表头：{buy[0]}")
-          print(f"第一行求购：{buy[1] if len(buy) > 1 else '-'}")
           print()
           print(f"价格行数：{len(pr)-1}，表头：{pr[0]}")
           print(f"第一行价格：{pr[1] if len(pr) > 1 else '-'}")

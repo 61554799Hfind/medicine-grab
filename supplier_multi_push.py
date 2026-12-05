@@ -55,6 +55,8 @@ CSV_DATE_COL = "更新时间"
 KM_SUM = ["品名", "条数", "主要货源所在地"]
 ZX_SUM = ["品名", "条数", "最新发布", "主要货源所在地"]
 ZYCTD_SUM = ["品名", "供应商数", "条数", "最新发布", "主要货源所在地"]
+# 一亩田没有发布时间（站点只给「8小时前」这种提示，不能当日期），所以不要「最新发布」列，不留空列
+YMT_SUM = ["品名", "供应商数", "条数", "主要货源所在地"]
 
 SOURCES = [
     {"key": "ytw", "name": "药通网", "tabs": ["药通网", "供应商"],
@@ -69,6 +71,9 @@ SOURCES = [
     {"key": "zyctd", "name": "中药材天地网", "tabs": ["天地网"],
      "csv": "supplier_zyctd.csv", "sum_tabs": ["天地网汇总"],
      "sum_header": ZYCTD_SUM},
+    {"key": "ymt", "name": "一亩田", "tabs": ["一亩田"],
+     "csv": "supplier_ymt.csv", "sum_tabs": ["一亩田汇总"],
+     "sum_header": YMT_SUM},
 ]
 
 # 只调宽度，不动颜色
@@ -78,7 +83,11 @@ WIDTHS = {"品名": 100, "标题": 170, "规格": 120, "供货说明": 300, "供
           "发布日期": 100, "更新日期": 100,
           # 天地网自有字段
           "联系人": 90, "店铺名称": 200, "店铺资质": 110, "最近更新": 100,
-          "数量": 90, "数量单位": 90, "库存单位": 90, "总量": 90}
+          "数量": 90, "数量单位": 90, "库存单位": 90, "总量": 90,
+          # 一亩田自有字段
+          "品种": 110, "供应标题": 300, "起售量": 90, "公司名称": 200,
+          "负责人": 90, "店铺身份": 110, "认证": 80, "买过人数": 90, "成交": 110,
+          "更新提示": 100}
 
 
 def api(fn, *a, **kw):
@@ -119,12 +128,17 @@ def summarise(header, rows, sum_header):
     """按品名聚合。哪站没有的字段，对应列留空（不编 0）。"""
     idx = {h: i for i, h in enumerate(header)}
     ni = idx.get("品名", 0)
+    # 「供应商数」：优先按电话/手机去重；没有电话的站（一亩田）改按店铺名去重
     pi = next((idx[c] for c in ("电话", "手机") if c in idx), None)
+    if pi is None:
+        pi = idx.get("店铺名称")
     di = next((idx[c] for c in ("发布日期", "发布时间") if c in idx), None)
     li = idx.get("货源所在地")
     by = collections.defaultdict(
         lambda: {"mob": set(), "n": 0, "date": "", "loc": collections.Counter()})
     for r in rows:
+        if not r[ni].strip():
+            continue          # 品名为空的行不进汇总（明细页照留，不丢数据）
         g = by[r[ni]]
         g["n"] += 1
         if pi is not None and r[pi]:
@@ -177,7 +191,7 @@ def find_or_create(sh, candidates, rows, cols):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="只统计不写表")
-    ap.add_argument("--only", choices=["ytw", "km", "zx", "zyctd"], help="只推一个站")
+    ap.add_argument("--only", choices=["ytw", "km", "zx", "zyctd", "ymt"], help="只推一个站")
     args = ap.parse_args()
     day = time.strftime("%Y-%m-%d")
 

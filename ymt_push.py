@@ -458,11 +458,18 @@ def main():
                 value_input_option="USER_ENTERED")
             log("「%s」写入 %d 个历史价格跳转链接" % (TAB_PRICE, len(links)))
 
-    summary = summarise(h_buy, r_buy)
-    write_table(sh, TAB_SUM, ["品名", "条数", "采购商数", "最新发布", "主要收货地"], summary)
-    write_table(sh, TAB_BUY, h_buy, r_buy)
+    # 求购已挪到「求购信息」表（老板 2026-12-05 指正），这张表只留价格 + 走势。
+    # 旧版留在这里的「一亩田求购 / 一亩田求购汇总」两页要删掉，否则老板会看到两份求购。
+    for stale in (TAB_BUY, TAB_SUM):
+        ws_old = sheet_or_none(sh, stale)
+        if ws_old is not None:
+            try:
+                api(sh.del_worksheet, ws_old)
+                log("删掉已迁走的旧页「%s」（求购改放求购信息表）" % stale)
+            except Exception as e:
+                log("跳过删除「%s」：%s" % (stale, e))
 
-    order = [TAB_BUY, TAB_SUM, TAB_PRICE] + \
+    order = [TAB_PRICE] + \
             ["%s%d" % (TAB_TREND, p + 1) for p in range(pages)] + [TAB_POOL]
     reorder(sh, order)
     drop_blank_defaults(sh)

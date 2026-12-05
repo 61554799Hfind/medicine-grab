@@ -1,21 +1,25 @@
-name: 每日求购抓取（三站）
+name: 每日求购抓取（五站）
 
 on:
   # 北京时间 08:35（cron 用 UTC，UTC 00:35）。
   # 三条线的顺序是排过的：08:05 供应商（6~8 分钟）→ 08:35 求购 → 08:45 价格（约 1 小时）。
-  # 三个 job 是不同 runner / 不同出口 IP，互不抢药通网限流；
-  # 但三个 workflow 用的是同一个 Google 服务账号（写入 60 次/分钟），所以要错开、不能重叠。
+  # 三个 job 是不同 runner / 不同出口 IP，互不抢站点限流；
+  # 但几个 workflow 用的是同一个 Google 服务账号（写入 60 次/分钟），所以要错开、不能重叠。
+  #
+  # 2026-12-05 老板指正：天地网、一亩田的「求购」也要进这张求购表。
+  # 所以求购这块统一由本 workflow 负责（含推表），一亩田那条线只留价格+走势，
+  # 避免两个 workflow 同时写同一张表抢配额。
   schedule:
     - cron: '35 0 * * *'
   workflow_dispatch:
     inputs:
       only:
-        description: '只抓一个站：ytw / km / zx（留空=药通网+中香网，康美由阿里云函数负责）'
+        description: '只抓一个站：ytw / km / zx / zyctd / ymt（留空=全部，康美由阿里云函数负责）'
         required: false
         default: ''
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: medicine-purchase-crawl
@@ -58,6 +62,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests gspread google-auth cryptography
 
+      - name: 检查 node（一亩田求值 __NUXT__ 要用）
+        run: |
+          node -v || { echo "::error::runner 上没有 node，一亩田 __NUXT__ 求值会失败"; exit 1; }
+
       - name: 还原 Google 服务账号密钥
         env:
           GSHEET_SA_B64: ${{ secrets.GSHEET_SA_B64 }}
@@ -84,13 +92,60 @@ jobs:
           # 康美只在「境内出口」能连上（kmb2b.com 对海外 IP 直接 443 丢包），
           # 所以每天由阿里云函数 07:50 抓好、提交 purchase_km.csv 回仓库，
           # 这里默认 --skip km：不白等超时，也不出现假的“登录异常”黄线。
-          if [ -n "$ONLY" ]; then
+          if [ -n "$ONLY" ] && [ "$ONLY" != "zyctd" ] && [ "$ONLY" != "ymt" ]; then
             python purchase_crawl.py --only "$ONLY"
+          elif [ -n "$ONLY" ]; then
+            echo "本次只抓 $ONLY，药通网/中香/康美跳过"
           else
             python purchase_crawl.py --skip km
           fi
 
-      - name: 推送 Google 表格（三个工作表全量覆盖）
+      - name: 抓取天地网求购
+        env:
+          TZ: Asia/Shanghai
+          ONLY: ${{ github.event.inputs.only }}
+        run: |
+          if [ -n "$ONLY" ] && [ "$ONLY" != "zyctd" ]; then
+            echo "本次只抓 $ONLY，跳过天地网求购"
+          else
+            python zyctd_buy.py || {
+              echo "::error title=天地网求购抓取失败::接口 buy/getBuyList，看上面日志"
+              exit 1
+            }
+          fi
+
+      - name: 抓取一亩田求购
+        env:
+          TZ: Asia/Shanghai
+          ONLY: ${{ github.event.inputs.only }}
+        run: |
+          if [ -n "$ONLY" ] && [ "$ONLY" != "ymt" ]; then
+            echo "本次只抓 $ONLY，跳过一亩田求购"
+          else
+            python ymt_purchase.py || {
+              echo "::error title=一亩田求购抓取失败::网页前面有阿里云 WAF，先看 ymt_common.py 自检"
+              exit 1
+            }
+          fi
+
+      - name: 提交数据回仓库
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add purchase_ytw.csv purchase_km.csv purchase_zx.csv \
+                  purchase_zyctd.csv ymt_purchase.csv
+          if git diff --staged --quiet; then
+            echo "数据无变化，无需提交"
+          else
+            git commit -m "chore: 求购五站 $(TZ=Asia/Shanghai date +%F)"
+            # 08:35 这一档还有一亩田价格线在跑，直推会撞 non-fast-forward → 先 rebase 再推，最多 5 轮
+            for i in 1 2 3 4 5; do
+              git pull --rebase --autostash origin main && git push && break
+              echo "第 $i 次推送失败，10 秒后重试"; sleep 10
+            done
+          fi
+
+      - name: 推送 Google 表格（五个工作表全量覆盖）
         env:
           TZ: Asia/Shanghai
           SHEET_ID_PURCHASE: ${{ secrets.SHEET_ID_PURCHASE }}
@@ -123,7 +178,7 @@ jobs:
             exit 1
           fi
 
-          for f in purchase_ytw.csv purchase_km.csv purchase_zx.csv; do
+          for f in purchase_ytw.csv purchase_km.csv purchase_zx.csv purchase_zyctd.csv ymt_purchase.csv; do
             if [ ! -f "$f" ]; then
               echo "$f 不存在，推送时跳过该工作表（表格保留上一份）"
               continue
@@ -144,7 +199,9 @@ jobs:
           print("|---|---|---|")
           for tab, fn in (("药通网", "purchase_ytw.csv"),
                           ("康美中药城", "purchase_km.csv"),
-                          ("中香网", "purchase_zx.csv")):
+                          ("中香网", "purchase_zx.csv"),
+                          ("天地网", "purchase_zyctd.csv"),
+                          ("一亩田", "ymt_purchase.csv")):
               if not os.path.exists(fn):
                   print(f"| {tab} | 跳过（文件缺失） | - |")
                   continue
@@ -186,5 +243,7 @@ jobs:
             purchase_ytw.csv
             purchase_km.csv
             purchase_zx.csv
+            purchase_zyctd.csv
+            ymt_purchase.csv
             purchase_failed.txt
             purchase_skipped.txt

@@ -64,6 +64,13 @@ zyctd_hist.json
 !ymt_hist.json.gz
 ymt_hist.json
 
+# 一亩田「供货」（供应商线第 5 站）—— CI 自己抓，产物 + 两份小缓存都要进仓库，
+# 否则每天都要重新给 468 个品名、250 家店铺逐个发请求
+!supplier_ymt.csv
+!supplier_ymt_raw.json.gz
+!ymt_product_map.json
+!ymt_shop_map.json
+
 # 本机部署说明（里面有康美账号密码）和函数代码包 —— 仓库是公开的，绝不提交
 阿里云部署步骤.txt
 阿里云-香料函数部署步骤.txt
