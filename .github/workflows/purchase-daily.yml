@@ -130,20 +130,28 @@ jobs:
 
       - name: 提交数据回仓库
         run: |
+          set +e          # 推送失败绝不能连带跳过后面的「推表」步骤
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add purchase_ytw.csv purchase_km.csv purchase_zx.csv \
-                  purchase_zyctd.csv ymt_purchase.csv
+          # 只提交「要留在仓库里的」三份：
+          #   purchase_km.csv     阿里云函数写好、CI 只负责推
+          #   purchase_zyctd.csv / ymt_purchase.csv  次日对比与取样要用
+          # purchase_ytw.csv / purchase_zx.csv 每天重抓、不进仓库。git add 撞到 .gitignore 会
+          # 直接 exit 1 并把后面「推表」整步跳过（2026-12-05 踩过），所以这里绝不能写它们。
+          git add purchase_km.csv purchase_zyctd.csv ymt_purchase.csv || true
           if git diff --staged --quiet; then
             echo "数据无变化，无需提交"
-          else
-            git commit -m "chore: 求购五站 $(TZ=Asia/Shanghai date +%F)"
-            # 08:35 这一档还有一亩田价格线在跑，直推会撞 non-fast-forward → 先 rebase 再推，最多 5 轮
-            for i in 1 2 3 4 5; do
-              git pull --rebase --autostash origin main && git push && break
-              echo "第 $i 次推送失败，10 秒后重试"; sleep 10
-            done
+            exit 0
           fi
+          git commit -m "chore: 求购五站 $(TZ=Asia/Shanghai date +%F)"
+          # 08:35 这一档还有一亩田价格线在跑，直推会撞 non-fast-forward → 先 rebase 再推，最多 5 轮
+          for i in 1 2 3 4 5; do
+            if git pull --rebase --autostash origin main && git push; then
+              echo "推送成功（第 $i 次）"; break
+            fi
+            echo "第 $i 次推送失败，10 秒后重试"; sleep 10
+          done
+          echo "提交步骤结束"
 
       - name: 推送 Google 表格（五个工作表全量覆盖）
         env:
@@ -232,6 +240,38 @@ jobs:
                     "多半是阿里云函数登录失败（账号被锁或站点改版）")
           PY
           fi
+
+      - name: 回读表格结构（留证据）
+        env:
+          SHEET_ID_PURCHASE: ${{ secrets.SHEET_ID_PURCHASE }}
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import os
+          import gspread
+          sh = gspread.service_account(filename="service_account.json").open_by_key(
+              os.environ["SHEET_ID_PURCHASE"])
+          meta = sh.fetch_sheet_metadata({"fields": "sheets(properties(title,index))"})
+          sheets = sorted(((s["properties"].get("index") or 0), s["properties"]["title"])
+                          for s in meta.get("sheets", []))
+          print("| 页序 | 工作表 | 行数 | 列数 |")
+          print("|---|---|---|---|")
+          for i, (_, t) in enumerate(sheets, 1):
+              vals = sh.worksheet(t).get_all_values()
+              n = len(vals) - 1 if vals else 0
+              c = len(vals[0]) if vals else 0
+              print(f"| {i} | {t} | {n} | {c} |")
+          print()
+          for t in ("天地网", "一亩田"):
+              try:
+                  v = sh.worksheet(t).get_all_values()
+                  print(f"**{t}** 表头：{v[0]}")
+                  print()
+                  print(f"第一行：{v[1] if len(v) > 1 else '-'}")
+                  print()
+              except Exception as e:
+                  print(f"**{t}** 读不到：{e}")
+                  print()
+          PY
 
       - name: 保存结果文件
         if: always()

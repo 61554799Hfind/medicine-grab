@@ -54,6 +54,7 @@ zx_price_hist.json
 
 # 中药材天地网（m.zyctd.com）—— 供应商 + 价格 + 月价格历史，CI 自己抓，产物进仓库
 !supplier_zyctd.csv
+!purchase_zyctd.csv
 !zyctd_price.csv
 !zyctd_hist.json.gz
 zyctd_hist.json

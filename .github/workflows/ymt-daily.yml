@@ -101,19 +101,23 @@ jobs:
 
       - name: 提交数据回仓库
         run: |
+          set +e          # 推送失败绝不能连带跳过后面的「推表」步骤
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add ymt_price.csv ymt_hist.json.gz ymt_purchase.csv
           if git diff --staged --quiet; then
             echo "数据无变化，无需提交"
-          else
-            git commit -m "chore: 一亩田价格 $(TZ=Asia/Shanghai date +%F)"
-            # 08:35 这一档求购线也在提交，直推会撞 non-fast-forward → 先 rebase 再推，最多 5 轮
-            for i in 1 2 3 4 5; do
-              git pull --rebase --autostash origin main && git push && break
-              echo "第 $i 次推送失败，10 秒后重试"; sleep 10
-            done
+            exit 0
           fi
+          git commit -m "chore: 一亩田价格 $(TZ=Asia/Shanghai date +%F)"
+          # 08:35 这一档求购线也在提交，直推会撞 non-fast-forward → 先 rebase 再推，最多 5 轮
+          for i in 1 2 3 4 5; do
+            if git pull --rebase --autostash origin main && git push; then
+              echo "推送成功（第 $i 次）"; break
+            fi
+            echo "第 $i 次推送失败，10 秒后重试"; sleep 10
+          done
+          echo "提交步骤结束"
 
       - name: 推送 Google 表格（价格 + 走势页）
         env:
