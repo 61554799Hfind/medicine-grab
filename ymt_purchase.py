@@ -158,6 +158,19 @@ def main():
           % (os.path.basename(CSV_PATH), len(rows), len(HEADER), named,
              len({r[1] for r in rows}), time.time() - t0))
 
+    # 停更哨兵：网页端求购自 2024-07-10 起没再更新（站点把新求购挪进 App）。
+    # 这里每天把「最新帖日期 / 年份分布」打进日志——哪天出现 2025/2026，
+    # 就说明站点恢复了，可以重新考虑把这页加回求购表。
+    import collections
+    years = collections.Counter((r[9] or "")[:4] for r in rows if r[9])
+    latest = max((r[9] for r in rows if r[9]), default="-")
+    Y.log("站点数据新鲜度：最新帖 %s；年份分布 %s"
+          % (latest, dict(sorted(years.items()))))
+    if latest[:4] >= "2025":
+        Y.log("⚠️ 一亩田网页端求购又更新了（最新 %s），可以考虑恢复推送求购表" % latest)
+    else:
+        Y.log("提示：一亩田网页端求购仍停在 2024 年，本 CSV 仅作「是否恢复」的探针，不推求购表")
+
 
 if __name__ == "__main__":
     main()
