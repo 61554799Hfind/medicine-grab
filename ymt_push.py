@@ -38,6 +38,7 @@ import csv
 import gzip
 import json
 import os
+import re
 import time
 
 import gspread
@@ -175,6 +176,39 @@ def sheet_or_none(sh, title):
         return sh.worksheet(title)
     except gspread.WorksheetNotFound:
         return None
+
+
+def drop_blank_defaults(sh):
+    """删掉表格自带的空白页（Sheet1 / 工作表1）
+
+    必须在**所有页都写好之后**再调 —— Google 不许把可见页删光，
+    新建表格只剩一张空白页时删不掉，等有了别的页再收拾。
+    """
+    meta = api(sh.fetch_sheet_metadata, {"fields": "sheets(properties(title,hidden))"})
+    sheets = meta.get("sheets", [])
+    visible = [s["properties"]["title"] for s in sheets if not s["properties"].get("hidden")]
+    for s in sheets:
+        p = s["properties"]
+        title = p["title"]
+        if p.get("hidden") or len(visible) <= 1:
+            continue
+        if not re.match(r"^(Sheet\s?\d*|工作表\d*)$", title):
+            continue
+        ws = sheet_or_none(sh, title)
+        if ws is None:
+            continue
+        try:
+            vals = api(ws.get_all_values)
+        except Exception:
+            continue
+        if any(any(c.strip() for c in row) for row in vals):
+            continue
+        try:
+            api(sh.del_worksheet, ws)
+            visible.remove(title)
+            log("删掉空白默认工作表「%s」" % title)
+        except Exception as e:
+            log("跳过删除「%s」：%s" % (title, e))
 
 
 def write_table(sh, title, header, rows, filter_on=True):
@@ -404,22 +438,7 @@ def main():
                          "把它加成「编辑者」再重跑。" % (sa_email, sid))
     log("打开表格「%s」" % sh.title)
 
-    # 删掉新建表格自带的空 Sheet1（只删空的，且不能删到只剩 0 个可见页）
-    meta = api(sh.fetch_sheet_metadata, {"fields": "sheets(properties(title,hidden))"})
-    visible = [s["properties"]["title"] for s in meta.get("sheets", [])
-               if not s["properties"].get("hidden")]
-    for name in ("Sheet1", "工作表1", "Sheet"):
-        ws0 = sheet_or_none(sh, name)
-        if ws0 is None or len(visible) <= 1:
-            continue
-        try:
-            if not ws0.get_all_values():
-                api(sh.del_worksheet, ws0)
-                if name in visible:
-                    visible.remove(name)
-                log("删掉空白默认工作表「%s」" % name)
-        except Exception as e:
-            log("跳过删除「%s」：%s" % (name, e))
+    # 空白默认页的清理放在最后（drop_blank_defaults），新建表格只剩一张页时是删不掉的
 
     anchors = write_trend_pages(sh, items, stamp) if items else {}
 
@@ -446,6 +465,7 @@ def main():
     order = [TAB_BUY, TAB_SUM, TAB_PRICE] + \
             ["%s%d" % (TAB_TREND, p + 1) for p in range(pages)] + [TAB_POOL]
     reorder(sh, order)
+    drop_blank_defaults(sh)
     log("全部完成 → https://docs.google.com/spreadsheets/d/%s/edit" % sid)
 
 

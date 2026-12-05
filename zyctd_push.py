@@ -42,6 +42,7 @@ import csv
 import gzip
 import json
 import os
+import re
 import time
 
 import gspread
@@ -153,6 +154,40 @@ def sheet_or_none(sh, title):
         return sh.worksheet(title)
     except gspread.WorksheetNotFound:
         return None
+
+
+def drop_blank_defaults(sh):
+    """删掉表格自带的空白页（Sheet1 / Sheet 1 / 工作表1）
+
+    必须在**所有页都写好之后**再调 —— Google 不许把可见页删光，
+    所以新建表格里只剩一张空白页时不能删，等有了别的页再收拾。
+    """
+    meta = api(sh.fetch_sheet_metadata,
+               {"fields": "sheets(properties(sheetId,title,hidden))"})
+    sheets = meta.get("sheets", [])
+    visible = [s["properties"]["title"] for s in sheets if not s["properties"].get("hidden")]
+    for s in sheets:
+        p = s["properties"]
+        title = p["title"]
+        if p.get("hidden") or len(visible) <= 1:
+            continue
+        if not re.match(r"^(Sheet\s?\d*|工作表\d*)$", title):
+            continue
+        ws = sheet_or_none(sh, title)
+        if ws is None:
+            continue
+        try:
+            vals = api(ws.get_all_values)
+        except Exception:
+            continue
+        if any(any(c.strip() for c in row) for row in vals):
+            continue
+        try:
+            api(sh.del_worksheet, ws)
+            visible.remove(title)
+            log("删掉空白默认工作表「%s」" % title)
+        except Exception as e:
+            log("跳过删除「%s」：%s" % (title, e))
 
 
 def write_table(sh, title, header, rows):
@@ -427,6 +462,7 @@ def main():
         log("「%s」写入 %d 个历史价格跳转链接" % (TAB_PRICE, len(links)))
 
     reorder(sh, [TAB_PRICE] + ["%s%d" % (TAB_TREND, p + 1) for p in range(pages)] + [TAB_POOL])
+    drop_blank_defaults(sh)
     log("全部完成 → https://docs.google.com/spreadsheets/d/%s/edit" % sid)
 
 
