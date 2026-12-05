@@ -113,12 +113,15 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add supplier_zyctd.csv
+          git add supplier_zyctd.csv || true
           if git diff --staged --quiet; then
             echo "天地网供货数据无变化，无需提交"
           else
             git commit -m "chore: 天地网供货 $(TZ=Asia/Shanghai date +%F)"
-            git push
+            for i in 1 2 3 4 5; do
+              git pull --rebase --autostash origin main && git push && break
+              echo "第 $i 次推送失败，10 秒后重试"; sleep 10
+            done
           fi
 
       - name: 推送 Google 表格（四站全量覆盖）

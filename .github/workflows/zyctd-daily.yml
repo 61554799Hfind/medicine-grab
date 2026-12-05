@@ -100,7 +100,11 @@ jobs:
             echo "数据无变化，无需提交"
           else
             git commit -m "chore: 天地网价格 $(TZ=Asia/Shanghai date +%F)"
-            git push
+            # 09:50 这一档两个 workflow 同时跑，直推会撞 non-fast-forward → 先 rebase 再推，最多 5 轮
+            for i in 1 2 3 4 5; do
+              git pull --rebase --autostash origin main && git push && break
+              echo "第 $i 次推送失败，10 秒后重试"; sleep 10
+            done
           fi
 
       - name: 推送 Google 表格（明细 + 走势页 + 图表）
