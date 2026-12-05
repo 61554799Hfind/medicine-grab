@@ -1,11 +1,17 @@
 # -*- coding: utf-8 -*-
 r"""
-把三个站的求购数据推到 Google 表格（三个工作表，每天全量覆盖）
+把四个站的求购数据推到 Google 表格（四个工作表，每天全量覆盖）
 
-表格：sheet_id_purchase.txt 里那一份（老板新建的「求购信息」表）
+表格：sheet_id_purchase.txt 里那一份（老板的「求购信息」表）
     · 工作表「药通网」      —— 个人求购，按发布日期从早到晚
     · 工作表「康美中药城」  —— 需求信息，没有发布时间，按剩余天数从多到少
     · 工作表「中香网」      —— 求购，按发布日期从早到晚
+    · 工作表「天地网」      —— 求购，每条都带电话
+
+一亩田已从求购表撤下（2026-12-05）：它的网页端求购是留存的 SEO 老页，
+最新一条停在 2024-07-10、全站分类都一样，2025/2026 一条都没有。
+`ymt_purchase.py` 仍每天抓一份 CSV 进仓库，只当「站点是否恢复更新」的探针，
+不再推表；表格里残留的「一亩田」页会被自动删掉。
 
 设计要点（和供应商那条线同一套规矩）
 ------------------------------------------------------------------
@@ -36,14 +42,16 @@ BATCH = 5000
 GAP = 0.8          # 每次写请求之间的间隔，防 429
 
 # (工作表名, CSV 文件)
-# 五站：药通网 / 康美中药城 / 中香网 / 天地网 / 一亩田
+# 四站：药通网 / 康美中药城 / 中香网 / 天地网
 TABS = [
     ("药通网", "purchase_ytw.csv"),
     ("康美中药城", "purchase_km.csv"),
     ("中香网", "purchase_zx.csv"),
     ("天地网", "purchase_zyctd.csv"),
-    ("一亩田", "ymt_purchase.csv"),
 ]
+
+# 曾经推过、现在要撤掉的页（写完后删除，别先删——Google 不允许删光可见页）
+STALE_TABS = ["一亩田"]
 
 WIDTHS = {
     "品名": 90, "规格": 110, "产地": 80, "货源所在地": 90, "单价": 80, "数量": 80,
@@ -212,6 +220,19 @@ def main():
 
     for title, header, rows in payload:
         write_tab(sh, title, header, rows)
+
+    # 撤掉旧页：必须放在写完之后（Google 不允许把可见页删光）
+    for stale in STALE_TABS:
+        try:
+            ws_old = sh.worksheet(stale)
+        except gspread.WorksheetNotFound:
+            continue
+        try:
+            sh.del_worksheet(ws_old)
+            log(f"删掉已撤下的旧页「{stale}」（该站网页端求购停更在 2024-07-10）")
+        except Exception as e:
+            log(f"跳过删除「{stale}」：{type(e).__name__}: {e}")
+        time.sleep(GAP)
 
     log(f"全部完成 → https://docs.google.com/spreadsheets/d/{sid}/edit")
 
