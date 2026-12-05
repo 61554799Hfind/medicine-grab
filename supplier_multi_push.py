@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 r"""
-把三个站的供应商数据推到同一个 Google 表格（每天全量覆盖）
+把各站的供应商数据推到同一个 Google 表格（每天全量覆盖）
 
 表格：sheet_id_supplier.txt 里那一份
     · 药通网     ← supplier_data.csv  （supplier_crawl.py 产出，18300 条左右）
     · 康美       ← supplier_km.csv    （supplier_extra_crawl.py / 阿里云函数产出，约 4960 条）
     · 中香       ← supplier_zx.csv    （supplier_extra_crawl.py 产出，约 427 条）
+    · 天地网     ← supplier_zyctd.csv （zyctd_supply.py 产出，约 610 条）
     每站再加一张对应的「XX汇总」页。
 
 **表头跟着各站自己的 CSV 走**，不强制统一
@@ -53,6 +54,7 @@ CSV_DATE_COL = "更新时间"
 # 汇总页表头按各站实际有的字段给：康美没有发布时间，中香没有手机号
 KM_SUM = ["品名", "条数", "主要货源所在地"]
 ZX_SUM = ["品名", "条数", "最新发布", "主要货源所在地"]
+ZYCTD_SUM = ["品名", "供应商数", "条数", "最新发布", "主要货源所在地"]
 
 SOURCES = [
     {"key": "ytw", "name": "药通网", "tabs": ["药通网", "供应商"],
@@ -64,13 +66,19 @@ SOURCES = [
     {"key": "zx", "name": "中香网", "tabs": ["中香"],
      "csv": "supplier_zx.csv", "sum_tabs": ["中香汇总"],
      "sum_header": ZX_SUM},
+    {"key": "zyctd", "name": "中药材天地网", "tabs": ["天地网"],
+     "csv": "supplier_zyctd.csv", "sum_tabs": ["天地网汇总"],
+     "sum_header": ZYCTD_SUM},
 ]
 
 # 只调宽度，不动颜色
 WIDTHS = {"品名": 100, "标题": 170, "规格": 120, "供货说明": 300, "供应说明": 300,
           "手机": 110, "电话": 110, "货源所在地": 100, "产地": 80, "详情链接": 320,
           "价格": 120, "库存": 100, "标签": 140, "截止日期": 100, "发布时间": 100,
-          "发布日期": 100, "更新日期": 100}
+          "发布日期": 100, "更新日期": 100,
+          # 天地网自有字段
+          "联系人": 90, "店铺名称": 200, "店铺资质": 110, "最近更新": 100,
+          "数量": 90, "数量单位": 90, "库存单位": 90, "总量": 90}
 
 
 def api(fn, *a, **kw):
@@ -169,7 +177,7 @@ def find_or_create(sh, candidates, rows, cols):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="只统计不写表")
-    ap.add_argument("--only", choices=["ytw", "km", "zx"], help="只推一个站")
+    ap.add_argument("--only", choices=["ytw", "km", "zx", "zyctd"], help="只推一个站")
     args = ap.parse_args()
     day = time.strftime("%Y-%m-%d")
 

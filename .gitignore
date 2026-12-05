@@ -6,6 +6,8 @@ sheet_id_supplier.txt
 sheet_id_purchase.txt
 sheet_id_spice.txt
 sheet_id_zxprice.txt
+sheet_id_zyctd.txt
+sheet_id_ymt.txt
 
 # 浏览器配置（体积大且含个人数据）
 browser_profile/
@@ -50,6 +52,18 @@ _km_spice_*.json.gz
 !zx_price_hist.json.gz
 zx_price_hist.json
 
+# 中药材天地网（m.zyctd.com）—— 供应商 + 价格 + 月价格历史，CI 自己抓，产物进仓库
+!supplier_zyctd.csv
+!zyctd_price.csv
+!zyctd_hist.json.gz
+zyctd_hist.json
+
+# 一亩田（ymt.com）—— 求购 + 产地货源价格 + 逐日价格历史，CI 自己抓，产物进仓库
+!ymt_purchase.csv
+!ymt_price.csv
+!ymt_hist.json.gz
+ymt_hist.json
+
 # 本机部署说明（里面有康美账号密码）和函数代码包 —— 仓库是公开的，绝不提交
 阿里云部署步骤.txt
 阿里云-香料函数部署步骤.txt
@@ -74,5 +88,7 @@ zz*
 zzz*
 probefile.txt
 commit_*.txt
+# 例外：一亩田 __NUXT__ 求值脚本，CI 必须用，不能当临时文件忽略
+!_nuxt_eval.js
 # 随手记的临时清单（曾误提交过一次）
 mem.txt

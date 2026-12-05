@@ -1,0 +1,156 @@
+name: 每日中药材天地网价格
+
+# 数据从哪来
+#   中药材天地网（m.zyctd.com）价格页，两个 POST 接口：
+#     /api/price-api/price/getPriceWeekMonthYear   → 2437 行现价（品名/规格产地/市场/今日价/涨跌）
+#     /api/price-api/price/getSpecPrice            → 每个「品名+规格产地+市场」的月价格历史
+#   站点分类全要（不按 medicine_list 过滤），这是用户 2026-12-05 选的口径。
+#
+# 写哪张表
+#   Secret SHEET_ID_ZYCTD → 「天地网价格」明细页 + 「天地网走势1…N」+ 隐藏页「走势数据」。
+#   走势是**一个「品名+规格产地」一块、一个市场一条线**（亳州/安国/玉林/荷花池），
+#   因为同一规格在不同市场各报一个价，画在一起才看得出价差。明细页「历史价格」列跳转。
+#
+# 什么时候跑
+#   北京 09:50（UTC 50 1 * * *），和「中香香料价格」同一个 Cloudflare 时点一起被 dispatch。
+#   排在上午所有线的最后，避免共用服务账号撞 Google「60 次写入/分钟」配额：
+#   本线一次推表约 600 次请求，脚本内部限速 1.4 秒/次（≈43 次/分钟），加上中香那 10 来次也压在 60 以内。
+#   schedule 只是兜底（本仓库 cron 长期迟到 5~8 小时，准点靠 Cloudflare）。
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '50 1 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: medicine-zyctd-price
+  cancel-in-progress: false
+
+jobs:
+  zyctd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      PYTHONUNBUFFERED: '1'
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 检查密钥与表格 ID
+        env:
+          GSHEET_SA_B64: ${{ secrets.GSHEET_SA_B64 }}
+          SHEET_ID_ZYCTD: ${{ secrets.SHEET_ID_ZYCTD }}
+        run: |
+          if [ -z "$GSHEET_SA_B64" ]; then
+            echo "::error::缺少 Secret GSHEET_SA_B64（Google 服务账号密钥），无法写表"
+            exit 1
+          fi
+          if [ -z "$SHEET_ID_ZYCTD" ]; then
+            echo "::error::缺少 Secret SHEET_ID_ZYCTD。去 Settings → Secrets and variables → Actions → New repository secret，名称 SHEET_ID_ZYCTD，值填天地网价格表 ID（地址栏 /spreadsheets/d/<这串>/edit 中间那串）"
+            exit 1
+          fi
+          echo "密钥与表格 ID 均已配置"
+
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests gspread google-auth
+
+      - name: 还原 Google 服务账号密钥
+        env:
+          GSHEET_SA_B64: ${{ secrets.GSHEET_SA_B64 }}
+        run: |
+          RAW="$GSHEET_SA_B64"
+          STRIP=$(printf '%s' "$RAW" | tr -d '[:space:]')
+          if [ "${STRIP:0:1}" = "{" ]; then
+            printf '%s' "$RAW" > service_account.json
+          else
+            if ! printf '%s' "$STRIP" | base64 -d > service_account.json 2>/dev/null; then
+              echo "::error::GSHEET_SA_B64 既不是 JSON 也不是合法 base64"
+              exit 1
+            fi
+          fi
+          python -c "import json;d=json.load(open('service_account.json',encoding='utf-8'));assert d.get('type')=='service_account';print('密钥校验通过:',d.get('client_email'))"
+
+      - name: 抓取天地网价格与月价格历史
+        env:
+          TZ: Asia/Shanghai
+        run: |
+          python zyctd_price.py || {
+            echo "::error title=天地网价格抓取失败::看上面日志。CSV 没被写成空的，表里沿用上一份数据"
+            exit 1
+          }
+
+      - name: 提交数据回仓库
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add zyctd_price.csv zyctd_hist.json.gz
+          if git diff --staged --quiet; then
+            echo "数据无变化，无需提交"
+          else
+            git commit -m "chore: 天地网价格 $(TZ=Asia/Shanghai date +%F)"
+            git push
+          fi
+
+      - name: 推送 Google 表格（明细 + 走势页 + 图表）
+        env:
+          TZ: Asia/Shanghai
+          SHEET_ID_ZYCTD: ${{ secrets.SHEET_ID_ZYCTD }}
+        run: |
+          python zyctd_push.py || {
+            echo "::error title=表格没共享给服务账号::在 Google 表格右上角点「共享」，把 medicine-data@crawler-510215.iam.gserviceaccount.com 加成「编辑者」，然后重跑这个 workflow"
+            exit 1
+          }
+
+      - name: 回读表格结构（留证据）
+        env:
+          SHEET_ID_ZYCTD: ${{ secrets.SHEET_ID_ZYCTD }}
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          import gspread
+          sh = gspread.service_account(filename="service_account.json").open_by_key(
+              os.environ["SHEET_ID_ZYCTD"])
+          meta = sh.fetch_sheet_metadata(
+              {"fields": "sheets(properties(title,index,hidden),charts(chartId))"})
+          sheets = []
+          for s in meta.get("sheets", []):
+              p = s["properties"]
+              sheets.append((p.get("index") or 0, p.get("title"), bool(p.get("hidden")),
+                             len(s.get("charts") or [])))
+          sheets.sort()
+          print("| 页序 | 工作表 | 隐藏 | 图表 |")
+          print("|---|---|---|---|")
+          for i, (_, t, hid, nc) in enumerate(sheets, 1):
+              print(f"| {i} | {t} | {'是' if hid else '' } | {nc} |")
+          pr = sh.worksheet("天地网价格")
+          vals = pr.get_all_values()
+          print()
+          print(f"明细行数：{len(vals)-1}，表头：{vals[0]}")
+          print(f"第一行数据：{vals[1] if len(vals) > 1 else '-'}")
+          tr = sh.worksheet("天地网走势1")
+          print()
+          print("走势页第 1 块标题：", tr.get_values("A2:A2"))
+          print("走势页矩阵前两行：", tr.get_values("A19:F21"))
+          PY
+
+      - name: 保存结果文件
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 天地网价格-${{ github.run_number }}
+          retention-days: 14
+          path: |
+            zyctd_price.csv
+            zyctd_hist.json.gz

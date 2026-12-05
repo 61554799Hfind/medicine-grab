@@ -1,0 +1,185 @@
+name: 每日一亩田求购与价格
+
+# 数据从哪来
+#   一亩田中药材求购：https://www.ymt.com/purchase-69（class 69）
+#     · 页面 head 写「为您找到12040条」，但**列表实际翻到第 76 页就到底**（pn77 空，
+#       pn≥80 一律回同一条占位记录 id=11138899）→ 全站真实只有 ~750 条，脚本把这些剔掉。
+#       老板若问「为什么只有七百多条」，就这句：站点自己限制了翻页深度。
+#     · 网页前面挂阿里云 WAF（acw_sc__v2），ymt_common.py 用纯 Python 复现算法过。
+#     · 页面把 SSR 数据压成 IIFE，用 node 求值 __NUXT__ 才拿得到（runner 自带 node）。
+#     · **网页没有电话**：点「立即联系」跳 App，详情页也没有号码 → 不做电话列，不编空格子。
+#   一亩田产地货源价格：没有公开价格接口，从每条求购详情页的「产地货源价格」块取
+#     （__NUXT__ → fetch[].trend：今日均价/单位/较昨日/近 7 天日价）。
+#     服务端只给近 7 天，「近 30/60 天」是前端点出来的 → 历史只能自己攒进 ymt_hist.json.gz，
+#     每天把 7 天并进去，日子久了曲线自然变长（和中香线一个套路）。
+#
+# 写哪张表
+#   Secret SHEET_ID_YMT → 「一亩田求购」「一亩田求购汇总」「一亩田价格」
+#                        + 「一亩田走势1…N」+ 隐藏页「走势数据」。
+#
+# 什么时候跑
+#   北京 08:35（UTC 35 0 * * *），和「个人求购」同一个 Cloudflare 时点一起被 dispatch。
+#   本线一共才 30~50 次 Google 请求，跟求购线叠着也不到 60 次/分钟。
+#   schedule 只是兜底（本仓库 cron 长期迟到 5~8 小时，准点靠 Cloudflare）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_pages:
+        description: '只抓前 N 页求购（测试用，留空=全量）'
+        required: false
+        default: ''
+  schedule:
+    - cron: '35 0 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: medicine-ymt
+  cancel-in-progress: false
+
+jobs:
+  ymt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    env:
+      PYTHONUNBUFFERED: '1'
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 检查密钥与表格 ID
+        env:
+          GSHEET_SA_B64: ${{ secrets.GSHEET_SA_B64 }}
+          SHEET_ID_YMT: ${{ secrets.SHEET_ID_YMT }}
+        run: |
+          if [ -z "$GSHEET_SA_B64" ]; then
+            echo "::error::缺少 Secret GSHEET_SA_B64（Google 服务账号密钥），无法写表"
+            exit 1
+          fi
+          if [ -z "$SHEET_ID_YMT" ]; then
+            echo "::error::缺少 Secret SHEET_ID_YMT。去 Settings → Secrets and variables → Actions → New repository secret，名称 SHEET_ID_YMT，值填一亩田表 ID（地址栏 /spreadsheets/d/<这串>/edit 中间那串）"
+            exit 1
+          fi
+          echo "密钥与表格 ID 均已配置"
+
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests gspread google-auth
+
+      - name: 检查 node（求值 __NUXT__ 要用）
+        run: |
+          node -v || { echo "::error::runner 上没有 node，__NUXT__ 求值会失败"; exit 1; }
+
+      - name: 还原 Google 服务账号密钥
+        env:
+          GSHEET_SA_B64: ${{ secrets.GSHEET_SA_B64 }}
+        run: |
+          RAW="$GSHEET_SA_B64"
+          STRIP=$(printf '%s' "$RAW" | tr -d '[:space:]')
+          if [ "${STRIP:0:1}" = "{" ]; then
+            printf '%s' "$RAW" > service_account.json
+          else
+            if ! printf '%s' "$STRIP" | base64 -d > service_account.json 2>/dev/null; then
+              echo "::error::GSHEET_SA_B64 既不是 JSON 也不是合法 base64"
+              exit 1
+            fi
+          fi
+          python -c "import json;d=json.load(open('service_account.json',encoding='utf-8'));assert d.get('type')=='service_account';print('密钥校验通过:',d.get('client_email'))"
+
+      - name: 抓取一亩田中药材求购
+        env:
+          TZ: Asia/Shanghai
+          PAGES: ${{ github.event.inputs.max_pages }}
+        run: |
+          if [ -n "$PAGES" ]; then
+            python ymt_purchase.py --max-pages "$PAGES"
+          else
+            python ymt_purchase.py
+          fi || {
+            echo "::error title=一亩田求购抓取失败::看上面日志。CSV 没被写成空的，表里沿用上一份数据"
+            exit 1
+          }
+
+      - name: 抓取一亩田产地货源价格
+        env:
+          TZ: Asia/Shanghai
+        run: |
+          python ymt_price.py || {
+            echo "::error title=一亩田价格抓取失败::看上面日志"
+            exit 1
+          }
+
+      - name: 提交数据回仓库
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ymt_purchase.csv ymt_price.csv ymt_hist.json.gz
+          if git diff --staged --quiet; then
+            echo "数据无变化，无需提交"
+          else
+            git commit -m "chore: 一亩田求购+价格 $(TZ=Asia/Shanghai date +%F)"
+            git push
+          fi
+
+      - name: 推送 Google 表格（求购 + 汇总 + 价格 + 走势页）
+        env:
+          TZ: Asia/Shanghai
+          SHEET_ID_YMT: ${{ secrets.SHEET_ID_YMT }}
+        run: |
+          python ymt_push.py || {
+            echo "::error title=表格没共享给服务账号::在 Google 表格右上角点「共享」，把 medicine-data@crawler-510215.iam.gserviceaccount.com 加成「编辑者」，然后重跑这个 workflow"
+            exit 1
+          }
+
+      - name: 回读表格结构（留证据）
+        env:
+          SHEET_ID_YMT: ${{ secrets.SHEET_ID_YMT }}
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import os
+          import gspread
+          sh = gspread.service_account(filename="service_account.json").open_by_key(
+              os.environ["SHEET_ID_YMT"])
+          meta = sh.fetch_sheet_metadata(
+              {"fields": "sheets(properties(title,index,hidden),charts(chartId))"})
+          sheets = sorted((s["properties"].get("index") or 0, s["properties"]["title"],
+                           bool(s["properties"].get("hidden")), len(s.get("charts") or []))
+                          for s in meta.get("sheets", []))
+          print("| 页序 | 工作表 | 隐藏 | 图表 |")
+          print("|---|---|---|---|")
+          for i, (_, t, hid, nc) in enumerate(sheets, 1):
+              print(f"| {i} | {t} | {'是' if hid else ''} | {nc} |")
+          buy = sh.worksheet("一亩田求购").get_all_values()
+          pr = sh.worksheet("一亩田价格").get_all_values()
+          print()
+          print(f"求购行数：{len(buy)-1}，表头：{buy[0]}")
+          print(f"第一行求购：{buy[1] if len(buy) > 1 else '-'}")
+          print()
+          print(f"价格行数：{len(pr)-1}，表头：{pr[0]}")
+          print(f"第一行价格：{pr[1] if len(pr) > 1 else '-'}")
+          tr = sh.worksheet("一亩田走势1")
+          print()
+          print("走势页第 1 块标题：", tr.get_values("A2:A2"))
+          print("走势页日价表前两行：", tr.get_values("A19:B21"))
+          PY
+
+      - name: 保存结果文件
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 一亩田数据-${{ github.run_number }}
+          retention-days: 14
+          path: |
+            ymt_purchase.csv
+            ymt_price.csv
+            ymt_hist.json.gz

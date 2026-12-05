@@ -2,15 +2,16 @@
 // 用途：Cloudflare Workers 定时调用 GitHub Actions 的 workflow_dispatch 接口，
 //       让每天几条抓取线在**早上的准点**跑起来（GitHub 自己的 cron 在本仓库长期迟到 5~8 小时）。
 //
-// 五条线各自定点（北京时间）—— 2026-11-18 起全部改成独立 cron，不再用 workflow_run 接力：
-//   08:05 供应商  ──dispatch──▶ supplier-daily.yml（6~8 分钟）
-//   08:15 康美价格 ──dispatch──▶ spice-daily.yml（阿里云 07:30 已抓完，这里只推表）
-//   08:35 求购    ──dispatch──▶ purchase-daily.yml（1~2 分钟）
-//   08:45 药材价格 ──dispatch──▶ daily-crawl.yml（约 1 小时）
-//   09:50 中香价格 ──dispatch──▶ zx-price-daily.yml（排最后，避开上午几条线的 Google 写入配额）
+// 七条 workflow 挂在五条 cron 上（北京时间）—— 一个时点可以 dispatch 多条线：
+//   08:05 供应商  ──▶ supplier-daily.yml（药通网+康美+中香+天地网供货，6~8 分钟）
+//   08:15 康美价格 ──▶ spice-daily.yml（阿里云 07:30 已抓完，这里只推表）
+//   08:35 求购    ──▶ purchase-daily.yml + ymt-daily.yml（一亩田求购+价格，3~5 分钟）
+//   08:45 药材价格 ──▶ daily-crawl.yml（约 1 小时）
+//   09:50 中香价格 ──▶ zx-price-daily.yml + zyctd-daily.yml（天地网价格+走势，约 20 分钟）
 //
 // ⚠️ Cloudflare 免费版每个账户最多 5 条 Cron Trigger，正好用完；账户里别的 Worker 别再占 cron。
-// 五条 workflow 都去掉了 workflow_run，各跑各的，不会再「上游跑完才接」。
+// 所以新增的两条线（天地网价格、一亩田）**没有占新 cron**，而是复用 08:35 / 09:50 两个时点，
+// 由 scheduled 处理器一次 dispatch 两条 workflow。
 //
 // ⚠️ 2026-11-18 修的坑：原来按 event.cron 的**原始字符串**查表，Cloudflare 触发器里若写成
 //    "05 0 * * *"（带前导零）或多余空格，就匹配不上 → 兜底 daily-crawl.yml，
@@ -18,20 +19,23 @@
 //    v3 起：直接打开 Worker 网址只做自检、不再误触发任何 workflow；要测试必须带 /?wf=xxx。
 //
 // 部署：浏览器里把整段粘到 Cloudflare Workers 的编辑器，点 Deploy。
-// 然后在 Worker「设置 → 触发器 → Cron 触发器」里加下面 ROUTES 里的三条（UTC），表达式必须一模一样。
+// 然后在 Worker「设置 → 触发器 → Cron 触发器」里加下面 ROUTES 里的五条（UTC），表达式必须一模一样。
 // 令牌不写代码里，存在「变量和密钥」，名字固定 GH_DISPATCH_TOKEN。
 // ============================================================
 
 const REPO = "61554799Hfind/medicine-grab";
-const BUILD = "v4 2026-11-18 五条线各自定点";
+const BUILD = "v5 2026-12-05 加天地网+一亩田（5 条 cron 触发 7 条 workflow）";
 
 // 键是 UTC 表达式；注释是北京时间。改时间要同时改这里和 Cloudflare 触发器，两边必须一致。
+// 值可以是**一个 workflow 数组**：同一个时点触发多条线（免费版只有 5 条 cron，靠这个扩容）。
 const ROUTES = {
-  "5 0 * * *":  { wf: "supplier-daily.yml", label: "供应商 药通网+康美+中香（北京 08:05，6~8 分钟）" },
-  "15 0 * * *": { wf: "spice-daily.yml",    label: "康美药材价格推表（北京 08:15，数据阿里云 07:30 已备好）" },
-  "35 0 * * *": { wf: "purchase-daily.yml", label: "个人求购 药通网+中香（北京 08:35，1~2 分钟）" },
-  "45 0 * * *": { wf: "daily-crawl.yml",    label: "药通网药材价格（北京 08:45，约 1 小时）" },
-  "50 1 * * *": { wf: "zx-price-daily.yml", label: "中香香料价格（北京 09:50，排最后避开 Google 配额）" },
+  "5 0 * * *":  { wfs: ["supplier-daily.yml"], label: "供应商 药通网+康美+中香+天地网（北京 08:05，6~8 分钟）" },
+  "15 0 * * *": { wfs: ["spice-daily.yml"],    label: "康美药材价格推表（北京 08:15，数据阿里云 07:30 已备好）" },
+  "35 0 * * *": { wfs: ["purchase-daily.yml", "ymt-daily.yml"],
+                  label: "个人求购 药通网+中香 + 一亩田求购与价格（北京 08:35，3~5 分钟）" },
+  "45 0 * * *": { wfs: ["daily-crawl.yml"],    label: "药通网药材价格（北京 08:45，约 1 小时）" },
+  "50 1 * * *": { wfs: ["zx-price-daily.yml", "zyctd-daily.yml"],
+                  label: "中香香料价格 + 天地网价格走势（北京 09:50，排最后避开 Google 配额）" },
 };
 
 // 匹配不上时的兜底（宁可多跑一次价格线，也不要静默什么都不做）
@@ -44,6 +48,8 @@ const ALIAS = {
   price: "daily-crawl.yml",
   spice: "spice-daily.yml",
   zx: "zx-price-daily.yml",
+  zyctd: "zyctd-daily.yml",
+  ymt: "ymt-daily.yml",
 };
 
 // Cloudflare 可能把 "5 0 * * *" 传成 "05 0 * * *" 或多空格，统一压空格 + 去分/时前导零再比
@@ -79,11 +85,13 @@ export default {
         `请核对 Cloudflare 触发器里的表达式，应与 ROUTES 的键完全一致：${Object.keys(ROUTES).join(" / ")}`
       );
     } else {
-      console.log(`[定时] cron="${cron}" → ${hit.wf}（${hit.label}）`);
+      console.log(`[定时] cron="${cron}" → ${hit.wfs.join(" + ")}（${hit.label}）`);
     }
-    const wf = hit ? hit.wf : FALLBACK_WF;
-    const r = await dispatch(env, wf);
-    console.log(`[定时] ${wf} status=${r.status} body=${r.body}`);
+    const wfs = hit ? hit.wfs : [FALLBACK_WF];
+    for (const wf of wfs) {
+      const r = await dispatch(env, wf);
+      console.log(`[定时] ${wf} status=${r.status} body=${r.body}`);
+    }
   },
 
   // 浏览器打开 Worker 网址：
@@ -94,12 +102,14 @@ export default {
   //   /?wf=purchase     → 求购线
   //   /?wf=price        → 药通网药材价格线
   //   /?wf=zx           → 中香香料价格线
+  //   /?wf=zyctd        → 中药材天地网价格 + 走势（09:50 那一档）
+  //   /?wf=ymt          → 一亩田求购 + 价格（08:35 那一档）
   async fetch(request, env, ctx) {
     const u = new URL(request.url);
 
     if (u.pathname === "/routes" || u.pathname === "/") {
       const lines = Object.entries(ROUTES).map(
-        ([cron, v]) => `${cron}\t${v.wf}\t${v.label}`
+        ([cron, v]) => `${cron}\t${v.wfs.join(" + ")}\t${v.label}`
       );
       const isRoot = u.pathname === "/";
       return new Response(

@@ -16,7 +16,7 @@ on:
         default: ''
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: medicine-supplier-crawl
@@ -99,7 +99,29 @@ jobs:
             echo "::warning title=中香网抓取失败::供货数据保留仓库里上一份"
           }
 
-      - name: 推送 Google 表格（三站全量覆盖）
+      # 中药材天地网（m.zyctd.com）：供应接口 /api/exchange-api/supply/getSupplyList 全量 610 条，
+      # 每条都带联系人和电话。站点分类全要，不按 medicine_list 过滤。
+      - name: 抓取中药材天地网供货信息
+        env:
+          TZ: Asia/Shanghai
+        run: |
+          python zyctd_supply.py || {
+            echo "::warning title=天地网抓取失败::供货数据保留仓库里上一份"
+          }
+
+      - name: 提交天地网供货数据回仓库
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add supplier_zyctd.csv
+          if git diff --staged --quiet; then
+            echo "天地网供货数据无变化，无需提交"
+          else
+            git commit -m "chore: 天地网供货 $(TZ=Asia/Shanghai date +%F)"
+            git push
+          fi
+
+      - name: 推送 Google 表格（四站全量覆盖）
         env:
           TZ: Asia/Shanghai
           SHEET_ID_SUPPLIER: ${{ secrets.SHEET_ID_SUPPLIER }}
@@ -120,7 +142,8 @@ jobs:
           print("|---|---|---|---|")
           for tab, fn in (("药通网", "supplier_data.csv"),
                           ("康美", "supplier_km.csv"),
-                          ("中香", "supplier_zx.csv")):
+                          ("中香", "supplier_zx.csv"),
+                          ("天地网", "supplier_zyctd.csv")):
               if not os.path.exists(fn):
                   print(f"| {tab} | 跳过（文件缺失，表里保留上一份） | - | - |")
                   continue
@@ -131,8 +154,8 @@ jobs:
               d = rows[0].get("更新时间", "?") if rows else "-"
               print(f"| {tab} | {len(rows)} | {ncols} | {d} |")
           print()
-          print("三站表头各自独立：药通网 13 列、康美 8 列、中香 12 列（按各站页面真实字段）。")
-          print("康美那份由阿里云函数每早 07:50 抓取提交；日期不是今天说明函数没跑成功。")
+          print("四站表头各自独立：药通网 13 列、康美 8 列、中香 12 列、天地网 17 列（按各站页面真实字段）。")
+          print("康美那份由阿里云函数每早 07:40 抓取提交；日期不是今天说明函数没跑成功。")
           PY
 
       - name: 保存结果文件
@@ -145,4 +168,5 @@ jobs:
             supplier_data.csv
             supplier_km.csv
             supplier_zx.csv
+            supplier_zyctd.csv
             supplier_failed.txt
