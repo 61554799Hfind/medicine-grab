@@ -76,6 +76,11 @@ SOURCES = [
      "sum_header": YMT_SUM},
 ]
 
+# 曾经推过、现在要撤掉的页（写完之后再删——Google 不允许把可见页删光）。
+# 康美网 / 中香网 是早期页名，代码后来改成「康美」「中香」却没删旧页，
+# 结果表里同时有两套：旧页数据停在 2026-11-22 不再更新，老板点开旧页以为数据没跑（2026-12-06 修）。
+STALE_TABS = ["康美网", "中香网"]
+
 # 只调宽度，不动颜色
 WIDTHS = {"品名": 100, "标题": 170, "规格": 120, "供货说明": 300, "供应说明": 300,
           "手机": 110, "电话": 110, "货源所在地": 100, "产地": 80, "详情链接": 320,
@@ -208,6 +213,9 @@ def main():
         header, rows, shown = load_csv(path, day)
         log(f"{src['name']}：{len(rows)} 行 × {len(header)} 列，数据日期 {shown}"
             f"  [{' / '.join(header)}]")
+        if shown != day:
+            log(f"  ⚠️ {src['name']} 的数据不是今天的（{shown} ≠ {day}）："
+                f"{src['csv']} 没更新 → 抓取那头没跑成（康美看阿里云函数额度/日志，其余看抓取步骤）")
         plan.append((src, header, rows, shown))
 
     total = sum(len(p[2]) for p in plan if p[2])
@@ -299,6 +307,18 @@ def main():
             log("格式完成（冻结表头 / 表头加粗 / 筛选器 / 列宽；无底色）")
         except Exception as e:
             log(f"⚠️ 格式设置失败（数据已写入，不影响内容）：{type(e).__name__}: {e}")
+
+    # ---------- 撤掉改名遗留的旧页：必须放在全部写完之后 ----------
+    for stale in STALE_TABS:
+        try:
+            ws_old = sh.worksheet(stale)
+        except gspread.WorksheetNotFound:
+            continue
+        try:
+            api(sh.del_worksheet, ws_old)
+            log(f"已删除旧页「{stale}」（代码早就不再写它）")
+        except Exception as e:
+            log(f"⚠️ 删除旧页「{stale}」失败：{type(e).__name__}: {e}")
 
     log(f"全部完成：{'、'.join(done)} → https://docs.google.com/spreadsheets/d/{sid}/edit")
 
