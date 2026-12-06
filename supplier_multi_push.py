@@ -213,7 +213,7 @@ def main():
         header, rows, shown = load_csv(path, day)
         log(f"{src['name']}：{len(rows)} 行 × {len(header)} 列，数据日期 {shown}"
             f"  [{' / '.join(header)}]")
-        if shown != day:
+        if shown[:10] != day:
             log(f"  ⚠️ {src['name']} 的数据不是今天的（{shown} ≠ {day}）："
                 f"{src['csv']} 没更新 → 抓取那头没跑成（康美看阿里云函数额度/日志，其余看抓取步骤）")
         plan.append((src, header, rows, shown))
